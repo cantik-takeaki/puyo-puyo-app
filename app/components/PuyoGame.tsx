@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, CSSProperties } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, CSSProperties } from "react";
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -143,6 +143,59 @@ function findAndClear(board: Board): MatchResult {
   return { board: newBoard, removed, poppingKeys };
 }
 
+function simulatePlacement(board: Board, pair: FallingPair): { chains: number; heightPenalty: number } {
+  let cur = pair;
+  while (true) {
+    const next = { ...cur, mainRow: cur.mainRow + 1 };
+    const [sr, sc] = getSubPos(next);
+    if (cellFree(board, next.mainRow, next.mainCol) && cellFree(board, sr, sc)) {
+      cur = next;
+    } else break;
+  }
+
+  const nb = board.map((r) => [...r]);
+  const [sr, sc] = getSubPos(cur);
+  if (inBounds(cur.mainRow, cur.mainCol)) nb[cur.mainRow][cur.mainCol] = cur.mainColor;
+  if (inBounds(sr, sc)) nb[sr][sc] = cur.subColor;
+
+  let b = applyGravity(nb);
+  let chains = 0;
+  while (true) {
+    const { board: afterClear, removed } = findAndClear(b);
+    if (removed === 0) break;
+    chains++;
+    b = applyGravity(afterClear);
+  }
+
+  let heightPenalty = 0;
+  for (let c = 0; c < COLS; c++) {
+    for (let r = 0; r < ROWS; r++) {
+      if (b[r][c] !== null) { heightPenalty += ROWS - r; break; }
+    }
+  }
+  return { chains, heightPenalty };
+}
+
+function computeBestPlacement(board: Board, pair: FallingPair): FallingPair | null {
+  let bestChains = -1;
+  let bestPenalty = Infinity;
+  let bestPair: FallingPair | null = null;
+
+  for (let rot = 0; rot < 4; rot++) {
+    for (let col = 0; col < COLS; col++) {
+      const candidate: FallingPair = { ...pair, mainCol: col, rotation: rot as Rotation, mainRow: 1 };
+      if (!pairFits(board, candidate)) continue;
+      const { chains, heightPenalty } = simulatePlacement(board, candidate);
+      if (chains > bestChains || (chains === bestChains && heightPenalty < bestPenalty)) {
+        bestChains = chains;
+        bestPenalty = heightPenalty;
+        bestPair = candidate;
+      }
+    }
+  }
+  return bestPair;
+}
+
 function calcScore(chainNum: number, removed: number): number {
   const bonus = CHAIN_BONUS[Math.min(chainNum, CHAIN_BONUS.length - 1)] ?? 256;
   return 10 * removed * Math.max(1, bonus);
@@ -177,6 +230,7 @@ export default function PuyoGame() {
   const [poppingKeys, setPoppingKeys] = useState<Set<string>>(new Set());
   const [level, setLevel] = useState(1);
   const [totalChains, setTotalChains] = useState(0);
+  const [suggestEnabled, setSuggestEnabled] = useState(false);
 
   const boardRef = useRef(board);
   const phaseRef = useRef(phase);
@@ -391,17 +445,34 @@ export default function PuyoGame() {
     spawnPair(b, first);
   }, [spawnPair]);
 
+  // ── Suggestion ─────────────────────────────────────────────────────────────
+
+  const suggestion = useMemo(() => {
+    if (!suggestEnabled || !falling || phase !== "falling") return null;
+    return computeBestPlacement(board, falling);
+  }, [suggestEnabled, falling, board, phase]);
+
+  const suggestionGhost = suggestion ? getGhostPair(board, suggestion) : null;
+
   // ── Build display board ────────────────────────────────────────────────────
 
   const ghost = falling ? getGhostPair(board, falling) : null;
 
-  const displayBoard: Array<Array<{ color: Cell; isGhost?: boolean; isPopping?: boolean }>> =
+  const displayBoard: Array<Array<{ color: Cell; isGhost?: boolean; isPopping?: boolean; isSuggestion?: boolean }>> =
     board.map((row, r) =>
       row.map((color, c) => ({
         color,
         isPopping: poppingKeys.has(`${r}-${c}`),
       }))
     );
+
+  if (suggestionGhost) {
+    const [sgsr, sgsc] = getSubPos(suggestionGhost);
+    if (inBounds(suggestionGhost.mainRow, suggestionGhost.mainCol) && !displayBoard[suggestionGhost.mainRow][suggestionGhost.mainCol].color)
+      displayBoard[suggestionGhost.mainRow][suggestionGhost.mainCol] = { color: suggestion!.mainColor, isSuggestion: true };
+    if (inBounds(sgsr, sgsc) && !displayBoard[sgsr][sgsc].color)
+      displayBoard[sgsr][sgsc] = { color: suggestion!.subColor, isSuggestion: true };
+  }
 
   if (ghost && ghost.mainRow !== falling?.mainRow) {
     const [gsr, gsc] = getSubPos(ghost);
@@ -538,8 +609,12 @@ export default function PuyoGame() {
                         style={{
                           animation: cell.isPopping
                             ? "popOut 0.42s ease-out forwards"
+                            : cell.isSuggestion
+                            ? "suggestPulse 1.2s ease-in-out infinite"
                             : undefined,
-                          opacity: cell.isGhost ? 0.3 : 1,
+                          opacity: cell.isGhost ? 0.3 : cell.isSuggestion ? 0.65 : 1,
+                          outline: cell.isSuggestion ? "2px solid rgba(255,220,50,0.85)" : undefined,
+                          borderRadius: "50%",
                         }}
                       >
                         <PuyoBall color={cell.color} size={44} />
@@ -638,7 +713,30 @@ export default function PuyoGame() {
             </div>
           ))}
 
-          <div style={{ marginTop: 30 }}>
+          <div style={{ marginTop: 24 }}>
+            <FieldLabel>HINT</FieldLabel>
+            <button
+              onClick={() => setSuggestEnabled((v) => !v)}
+              style={{
+                marginTop: 10,
+                width: "100%",
+                padding: "10px 0",
+                background: suggestEnabled ? "rgba(255,208,50,0.2)" : "rgba(150,100,255,0.15)",
+                border: `1px solid ${suggestEnabled ? "rgba(255,208,50,0.7)" : "rgba(150,100,255,0.3)"}`,
+                borderRadius: 10,
+                color: suggestEnabled ? "#FFD040" : "#CC88FF",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: "pointer",
+                letterSpacing: 2,
+                transition: "all 0.2s",
+              }}
+            >
+              {suggestEnabled ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          <div style={{ marginTop: 20 }}>
             <FieldLabel>TOUCH</FieldLabel>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 10 }}>
               {(

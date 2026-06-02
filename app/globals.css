@@ -41,3 +41,8 @@ body {
   40%  { transform: scale(1.4); opacity: 0.8; }
   100% { transform: scale(0);   opacity: 0; }
 }
+
+@keyframes suggestPulse {
+  0%, 100% { opacity: 0.5; filter: brightness(1.2); }
+  50%       { opacity: 0.85; filter: brightness(1.6) drop-shadow(0 0 6px rgba(255,220,50,0.9)); }
+}
